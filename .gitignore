@@ -6,3 +6,18 @@ backup*/
 *respaldo*
 .DS_Store
 Thumbs.db
+
+# Seguridad - Practica 3.3
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.venv/
+venv/
+__pycache__/
+*.pyc
+credentials.json
+secrets.json

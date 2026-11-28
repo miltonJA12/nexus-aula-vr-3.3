@@ -1,5 +1,6 @@
-
+﻿
 import * as THREE from "three";
+import { getContainerId } from "./config.js";
 import { CATEGORIES } from "./pieces.js";
 
 // Posiciones de los cuatro recipientes.
@@ -255,6 +256,7 @@ function createContainer(
 
   return {
     id: category.id,
+    id_contenedor: getContainerId(category.id),
     name: category.name,
     color: category.color,
     position: { ...position },

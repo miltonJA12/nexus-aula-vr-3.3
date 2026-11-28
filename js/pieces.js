@@ -1,5 +1,6 @@
-
+﻿
 import * as THREE from "three";
+import { getObjectCode } from "./config.js";
 import * as CANNON from "cannon-es";
 import { TABLE_POSITIONS, TABLE_SIZE } from "./scene.js";
 
@@ -208,6 +209,10 @@ export function createPieces(scene, world) {
 
   let id = 0;
 
+  const categoryCounters = Object.fromEntries(
+    CATEGORIES.map(category => [category.id, 0])
+  );
+
   distribution.forEach((categories, tableIndex) => {
     const table = TABLE_POSITIONS[tableIndex];
     const slots = shuffle(SLOTS);
@@ -275,6 +280,10 @@ export function createPieces(scene, world) {
 
       const piece = {
         id: ++id,
+        codigo: getObjectCode(
+          category.id,
+          ++categoryCounters[category.id]
+        ),
         category: category.id,
         tableIndex,
         mesh,
@@ -283,6 +292,7 @@ export function createPieces(scene, world) {
       };
 
       mesh.userData.pieceId = id;
+      mesh.userData.codigo = piece.codigo;
 
       pieces.push(piece);
     });

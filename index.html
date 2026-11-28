@@ -11,7 +11,7 @@
   <meta name="description"
         content="Taller de Formas. Laboratorio universitario de clasificación geométrica con física y realidad virtual.">
 
-  <title>Taller de Formas | Interacción virtual 3.2</title>
+  <title>Taller de Formas | Monitoreo remoto 3.3</title>
 
   <link rel="icon"
         type="image/svg+xml"
@@ -282,7 +282,7 @@ body > .navbar a {
         </a>
 
         <span class="nav-version">
-          TecNM · Práctica 3.2
+          TecNM · Práctica 3.3
         </span>
       </div>
     </nav>
@@ -337,7 +337,7 @@ body > .navbar a {
               <div class="visual-core">
                 <div class="core-icon">⬡</div>
                 <div class="core-title">FORMAS Y FÍSICA</div>
-                <div class="core-subtitle">LABORATORIO 3.2</div>
+                <div class="core-subtitle">LABORATORIO 3.3</div>
               </div>
 
               <span class="floating-label label-one">
@@ -614,7 +614,7 @@ body > .navbar a {
 
         <div>
           <strong>Taller de Formas</strong>
-          <p>Práctica 3.2 · Interacción virtual</p>
+          <p>Práctica 3.3 · Monitoreo remoto</p>
           <p>
             Ingeniería en Tecnologías de la Información
             y Comunicaciones
@@ -667,6 +667,8 @@ body > .navbar a {
   const boton = document.getElementById(
     "nexus-pantalla-completa"
   );
+
+  if (!boton) return;
 
   boton.addEventListener("click", async () => {
     try {
