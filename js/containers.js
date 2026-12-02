@@ -1,4 +1,4 @@
-﻿
+
 import * as THREE from "three";
 import { getContainerId } from "./config.js";
 import { CATEGORIES } from "./pieces.js";
@@ -14,7 +14,7 @@ export const CONTAINER_POSITIONS = [
 export const CONTAINER_SIZE = {
   width: 0.78,
   depth: 0.70,
-  height: 0.38,
+  height: 0.65,
   wallThickness: 0.04,
   baseThickness: 0.05
 };

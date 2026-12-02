@@ -1,4 +1,3 @@
-
 import * as THREE from "three";
 
 // =============================================
@@ -191,6 +190,11 @@ export function createHUD(scene) {
     // =========================================
     // MENSAJE DEL JUEGO
     // =========================================
+
+    const syncColor = state.sync === "SINCRONIZADO" || state.sync === "CANCELADO"
+      ? "#55e6ac" : ["ERROR", "SESION PERDIDA"].includes(state.sync) ? "#ff647b" : "#ffd166";
+    drawText(`ID: ${state.idIntento ?? "-"} | ${state.sync} | Pendientes: ${state.pending}`,
+      512, 645, 23, syncColor, "center");
 
     roundedRect(26, 677, 972, 62, 10, "#12314c");
 

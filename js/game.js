@@ -1,5 +1,5 @@
-
 import * as CANNON from "cannon-es";
+import { api, ApiError } from "./api.js";
 
 import {
   playStart,
@@ -58,15 +58,67 @@ export function createGame({
   containers,
   tables,
   world,
-  onChange = () => {}
+  onChange = () => {},
+  beforeReset = () => {},
+  transport = api
 }) {
   const categoryIds = containers.map(c => c.id);
 
   let state;
+  let session = null; // No exponer el token en getState ni en NEXUS_DEBUG.
+  let queue = [];
+  let draining = false;
+  let closing = false;
+  let abandonRequested = false;
+  let anchor = 0;
+  let anchorElapsed = 0;
+
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const elapsedNow = () => session
+    ? Math.max(0, anchorElapsed + (performance.now() - anchor) / 1000)
+    : state.elapsed;
+
+  function sync(label, message) {
+    state.sync = label;
+    state.pending = queue.length;
+    if (message) state.message = message;
+    notify();
+  }
+
+  async function retry(operation, label) {
+    let attempts = 0;
+    for (;;) {
+      try { return await operation(); }
+      catch (error) {
+        if (!error.retryable) throw error;
+        const wait = Math.min(15000, 750 * 2 ** Math.min(attempts++, 5)) + Math.random() * 250;
+        sync("REINTENTANDO", `${label}: sin confirmacion. Reintento automatico.`);
+        await sleep(wait);
+      }
+    }
+  }
+
+  function failure(error) {
+    state.elapsed = elapsedNow();
+    state.status = "error";
+    if ([401, 403, 404].includes(error.status)) {
+      // La sesión ya no permite escrituras. No dar por guardados los pendientes.
+      session = null;
+      for (const item of queue) item.piece._syncPending = false;
+      queue = [];
+      sync("SESION PERDIDA", "Sesion rechazada. Pendientes sin confirmar. Reinicia.");
+    } else {
+      sync("ERROR", `HTTP ${error.status || "?"}: ${error.message}`);
+    }
+  }
+
 
   function initialState() {
     return {
       status: "preparado",
+      sync: "SIN INTENTO",
+      pending: 0,
+      idIntento: null,
       elapsed: 0,
       correct: 0,
       errors: 0,
@@ -84,6 +136,10 @@ export function createGame({
   function getState() {
     return {
       ...state,
+      elapsed: session && ["jugando", "finalizando", "cancelando"].includes(state.status)
+        ? elapsedNow() : state.elapsed,
+      canReset: !draining && !closing && queue.length === 0 && state.status !== "conectando",
+      canRetry: state.status === "error" && !!session && queue.length > 0 && !draining,
       progress: { ...state.progress },
       completionTimes: {
         ...state.completionTimes
@@ -106,20 +162,31 @@ export function createGame({
     piece._counted = false;
     piece._errorRegistered = false;
     piece._needsRecovery = false;
+    piece._syncPending = false;
   }
 
   function findContainer(piece) {
-    const position = piece.body.position;
-    const margin = 0.155;
+    const body = piece.body;
+    const position = body.position;
+
+    // Actualizar los limites fisicos reales.
+    body.updateAABB();
+
+    const bounds = body.aabb;
+    const lower = bounds.lowerBound;
+    const upper = bounds.upperBound;
+
+    const tolerance = 0.015;
 
     return containers.find(container => {
       const v = container.interior;
 
       return (
-        position.x > v.minX + margin &&
-        position.x < v.maxX - margin &&
-        position.z > v.minZ + margin &&
-        position.z < v.maxZ - margin &&
+        lower.x >= v.minX - tolerance &&
+        upper.x <= v.maxX + tolerance &&
+        lower.z >= v.minZ - tolerance &&
+        upper.z <= v.maxZ + tolerance &&
+        lower.y >= v.floorY - tolerance &&
         position.y > v.floorY &&
         position.y < v.rimY - 0.03
       );
@@ -134,6 +201,7 @@ export function createGame({
   }
 
   function restorePiece(piece) {
+    if (piece._syncPending) return false;
     const table = tables[piece.tableIndex];
 
     const topY = table.userData.surfaceY;
@@ -198,21 +266,55 @@ export function createGame({
     world.broadphase.dirty = true;
   }
 
+  // Conserva el retorno booleano síncrono para los botones WebXR existentes.
   function start() {
-    if (state.status !== "preparado") {
-      return false;
+    if (state.status === "error" && session && queue.length && !draining) {
+      state.status = "jugando";
+      void drain();
+      return true;
     }
-
-    state.status = "jugando";
-    state.message = "Clasifica las 20 figuras.";
-
-    playStart();
-    notify();
-
+    if (state.status !== "preparado") return false;
+    state.status = "conectando";
+    sync("CONECTANDO", "Creando intento en el servidor...");
+    // No reintentar automáticamente POST /intentos: no es idempotente.
+    void (async () => {
+      try {
+        const result = await transport.start();
+        if (!Number.isInteger(result?.id_intento) || !/^[0-9a-f]{64}$/i.test(result?.token || "")) {
+          throw new ApiError("Creacion sin ID o token valido");
+        }
+        session = { id: result.id_intento, token: result.token };
+        state.idIntento = session.id;
+        anchor = performance.now();
+        anchorElapsed = 0;
+        state.status = "jugando";
+        if (abandonRequested) { void closeAttempt(false); return; }
+        playStart();
+        sync("SINCRONIZADO", "Clasifica las 20 figuras.");
+      } catch (error) {
+        state.status = "preparado";
+        abandonRequested = false;
+        sync("ERROR", "Inicio sin confirmar. Puede existir un intento remoto.");
+      }
+    })();
     return true;
   }
 
   function reset() {
+    if (!getState().canReset) {
+      notify();
+      return false;
+    }
+    if (session) { void closeAttempt(state.correct === pieces.length); return true; }
+    resetLocal();
+    return true;
+  }
+
+  function resetLocal() {
+    beforeReset();
+    session = null;
+    queue = [];
+    abandonRequested = false;
     state = initialState();
 
     containers.forEach(container => {
@@ -293,67 +395,147 @@ export function createGame({
     return true;
   }
 
-  function recordCorrect(piece, container) {
-    if (piece._counted) return;
-
-    piece._counted = true;
+  // El estado clasificado se usa como bloqueo de selección compatible con
+  // los punteros originales. _syncPending distingue bloqueo de confirmación.
+  // El score NO cambia hasta recibir la respuesta de MySQL.
+  function enqueue(piece, container) {
+    if (piece._syncPending || piece._counted || piece._errorRegistered || !session) return;
+    const event = {
+      codigo: piece.codigo,
+      id_contenedor: container.id_contenedor,
+      clave_evento: crypto.randomUUID()
+    };
+    piece._syncPending = true;
     piece.state = "clasificado";
-
-    state.correct++;
-    state.attempts++;
-
-    state.progress[container.id]++;
-    container.count++;
-
     piece.body.velocity.set(0, 0, 0);
     piece.body.angularVelocity.set(0, 0, 0);
     piece.body.sleep();
-
-    state.message =
-      `¡Correcto! ${container.name} (${container.count}/5)`;
-
-    playCorrect();
-
-    if (container.count === 5) {
-      state.completionTimes[container.id] =
-        state.elapsed;
-    }
-
-    if (state.correct === pieces.length) {
-      state.status = "completado";
-      state.message =
-        "¡Laboratorio completado! 20/20.";
-
-      playFinish();
-    }
-
-    notify();
+    queue.push({ piece, container, event });
+    sync("PENDIENTE", "Deposito estable. Esperando confirmacion del servidor.");
+    void drain();
   }
 
-  function recordError(piece, container) {
-    if (piece._errorRegistered) return;
-
-    piece._errorRegistered = true;
-    piece._needsRecovery = true;
-    piece._recoveryTime = 0;
-    piece.state = "error";
-
-    state.errors++;
+  function applyConfirmed(item, result) {
+    const { piece, container, event } = item;
+    if (result?.clave_evento !== event.clave_evento || result?.id_intento !== session.id ||
+        result?.codigo !== event.codigo || ![0, 1, false, true].includes(result?.es_correcto)) {
+      throw new ApiError("Evento sin confirmacion verificable");
+    }
+    piece._syncPending = false;
     state.attempts++;
+    const seconds = Number(result.tiempo_transcurrido_ms) / 1000;
+    if (Number.isFinite(seconds)) {
+      anchorElapsed = Math.max(elapsedNow(), seconds);
+      anchor = performance.now();
+    }
+    if (Number(result.es_correcto) === 1) {
+      piece._counted = true;
+      piece.state = "clasificado";
+      state.correct++;
+      state.progress[container.id]++;
+      container.count++;
+      piece.body.velocity.set(0, 0, 0);
+      piece.body.angularVelocity.set(0, 0, 0);
+      piece.body.sleep();
+      if (container.count === 5) {
+        state.completionTimes[container.id] = Number.isFinite(seconds) ? seconds : null;
+      }
+      state.message = `Correcto confirmado: ${container.name} (${container.count}/5).`;
+      playCorrect();
+    } else {
+      piece._errorRegistered = true;
+      piece._needsRecovery = true;
+      piece._recoveryTime = 0;
+      piece.state = "error";
+      state.errors++;
+      state.message = `Error confirmado: ${piece.category} en ${container.name}.`;
+      playError();
+    }
+  }
 
-    state.message =
-      `Error: ${piece.category} no corresponde a ${container.name}.`;
+  async function drain() {
+    if (draining || !session) return;
+    draining = true;
+    try {
+      while (queue.length) {
+        const item = queue[0];
+        const result = await retry(async () => {
+          const data = await transport.classify(session.id, session.token, item.event);
+          // Una respuesta ambigua se vuelve a solicitar con el mismo UUID.
+          if (data?.clave_evento !== item.event.clave_evento || data?.id_intento !== session.id ||
+              data?.codigo !== item.event.codigo || ![0, 1, false, true].includes(data?.es_correcto)) {
+            throw new ApiError("Evento sin confirmacion verificable");
+          }
+          return data;
+        }, "Clasificacion");
+        applyConfirmed(item, result);
+        queue.shift();
+        sync(queue.length ? "PENDIENTE" : "SINCRONIZADO");
+      }
+    } catch (error) {
+      failure(error);
+    } finally {
+      draining = false;
+      notify();
+    }
+    if (state.status === "jugando" && session && !queue.length) {
+      if (state.correct === pieces.length) void closeAttempt(true);
+      else if (abandonRequested) void closeAttempt(false);
+    }
+  }
 
-    playError();
-    notify();
+  async function closeAttempt(completed) {
+    if (closing || draining || queue.length || !session) return;
+    closing = true;
+    state.status = completed ? "finalizando" : "cancelando";
+    sync("PENDIENTE", completed ? "20/20. Confirmando finalizacion..." : "Confirmando cancelacion...");
+    try {
+      const result = await retry(async () => {
+        const data = await (completed
+          ? transport.finish(session.id, session.token)
+          : transport.cancel(session.id, session.token));
+        if (data?.id_intento !== session.id || data?.estado !== (completed ? "FINALIZADO" : "CANCELADO")) {
+          throw new ApiError("Cierre sin confirmacion verificable");
+        }
+        return data;
+      }, completed ? "Finalizacion" : "Cancelacion");
+      state.elapsed = Number(result.tiempo_transcurrido_ms) / 1000;
+      session = null;
+      abandonRequested = false;
+      if (completed) {
+        state.status = "completado";
+        sync("SINCRONIZADO", "Laboratorio completado y guardado: 20/20.");
+        playFinish();
+      } else {
+        resetLocal();
+        sync("CANCELADO", "Intento cancelado y guardado. Listo para comenzar.");
+      }
+    } catch (error) { failure(error); }
+    finally { closing = false; notify(); }
+  }
+
+  function abandon() {
+    if (!session && state.status !== "conectando") return;
+    abandonRequested = true;
+    if (session && !draining && !closing && queue.length === 0) {
+      void closeAttempt(state.correct === pieces.length);
+    } else if (state.status === "jugando") {
+      sync("PENDIENTE", "Salida VR: esperando confirmar cola antes de cerrar.");
+    }
+  }
+
+  function abandonOnPageHide() {
+    if (session && !queue.length && !draining && !closing) {
+      void transport.cancelOnExit(session.id, session.token);
+    }
   }
 
   function update(dt) {
-    if (state.status !== "jugando") {
+    if (state.status !== "jugando" || abandonRequested) {
       return;
     }
 
-    state.elapsed += dt;
+    state.elapsed = elapsedNow();
 
     for (const piece of pieces) {
       if (
@@ -407,7 +589,7 @@ export function createGame({
         if (
           piece._stableTime >= STABILITY_SECONDS
         ) {
-          recordCorrect(piece, container);
+          enqueue(piece, container);
         }
       } else {
         if (
@@ -422,7 +604,7 @@ export function createGame({
         if (
           piece._wrongTime >= STABILITY_SECONDS
         ) {
-          recordError(piece, container);
+          enqueue(piece, container);
         }
       }
     }
@@ -435,6 +617,8 @@ export function createGame({
     reset,
     update,
     getState,
+    abandon,
+    abandonOnPageHide,
     restorePiece
   };
 }

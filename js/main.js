@@ -184,7 +184,8 @@ const game = createGame({
   containers,
   tables,
   world,
-  onChange: renderScore
+  onChange: renderScore,
+  beforeReset: () => interaction?.releaseAll()
 });
 
 function formatTime(seconds) {
@@ -218,7 +219,8 @@ function renderScore() {
     `Intentos: ${data.attempts} | ` +
     `Precisión: ${data.precision.toFixed(1)}% | ` +
     `Tiempo: ${formatTime(data.elapsed)} | ` +
-    categories + " | " + data.message;
+    categories + " | " + data.message +
+    ` | ID: ${data.idIntento ?? "-"} | ${data.sync} | Pendientes: ${data.pending}`;
 
   if (status) {
     status.textContent =
@@ -226,9 +228,16 @@ function renderScore() {
         ? "ACTIVIDAD COMPLETADA"
         : data.status === "jugando"
           ? "CLASIFICACIÓN EN CURSO"
-          : "LABORATORIO PREPARADO";
+          : data.status === "preparado"
+            ? "LABORATORIO PREPARADO"
+            : data.status.toUpperCase();
   }
 
+  startButton.disabled = data.status !== "preparado" && !data.canRetry;
+  startButton.textContent = data.canRetry ? "Reintentar sincronizacion" :
+    data.status === "preparado" ? "Comenzar clasificación" :
+    data.status === "conectando" ? "Conectando..." : "Partida iniciada";
+  if (resetButton) resetButton.disabled = !data.canReset;
   updateVRButtonLabels();
 }
 
@@ -246,29 +255,13 @@ const controlBar = document.querySelector(".lab-controls");
 controlBar?.prepend(startButton);
 
 function startGame() {
-  if (!game.start()) return false;
-
-  startButton.disabled = true;
-  startButton.textContent = "Partida iniciada";
-
-  console.log("Partida iniciada");
-
-  return true;
+  return game.start();
 }
 
 let interaction = null;
 
 function resetGame() {
-  interaction?.releaseAll();
-
-  game.reset();
-
-  startButton.disabled = false;
-  startButton.textContent = "Comenzar clasificación";
-
-  console.log("Laboratorio reiniciado");
-
-  return true;
+  return game.reset();
 }
 
 startButton.addEventListener("click", startGame);
@@ -412,11 +405,15 @@ function updateVRButtonLabels() {
 
   const state = game.getState();
 
-  const label = state.status === "preparado"
-    ? "COMENZAR"
-    : state.status === "completado"
-      ? "FINALIZADO"
-      : "EN CURSO";
+  const label = state.canRetry ? "REINTENTAR" : state.status === "preparado"
+    ? "COMENZAR" : state.status === "completado" ? "FINALIZADO"
+    : state.status === "conectando" ? "CONECTANDO"
+    : state.status === "error" ? "ERROR" : "EN CURSO";
+  const resetLabel = state.canReset ? "REINICIAR" : "ESPERA";
+  if (vrResetButton.label !== resetLabel) {
+    vrResetButton.label = resetLabel;
+    drawVRButton(vrResetButton);
+  }
 
   if (vrStartButton.label !== label) {
     vrStartButton.label = label;
@@ -553,7 +550,7 @@ function activateVRButton(button) {
 
   if (
     button === vrStartButton &&
-    game.getState().status !== "preparado"
+    game.getState().status !== "preparado" && !game.getState().canRetry
   ) {
     return;
   }
@@ -736,6 +733,7 @@ const xr = setupXR({
 
   onSessionEnd: () => {
     interaction?.releaseAll();
+    game.abandon();
 
     controls.enabled = true;
 
@@ -965,6 +963,18 @@ renderer.xr.addEventListener(
   }
 );
 
+// Advertir si se intenta abandonar una sesion con datos sin cerrar.
+window.addEventListener("beforeunload", event => {
+  const s = game.getState();
+  if (s.pending || ["conectando", "jugando", "finalizando", "cancelando", "error"].includes(s.status)) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+});
+window.addEventListener("pagehide", event => {
+  if (!event.persisted) game.abandonOnPageHide();
+});
+
 // ============================================
 // 21. HERRAMIENTAS DE DIAGNÓSTICO
 // ============================================
@@ -974,7 +984,7 @@ function debugDrop(categoryId, containerId) {
     p.category === categoryId &&
     p.state !== "clasificado" &&
     p.state !== "sujeto" &&
-    !p._needsRecovery
+    !p._needsRecovery && !p._syncPending
   );
 
   const target = containers.find(
@@ -1002,10 +1012,21 @@ function debugDrop(categoryId, containerId) {
 
   body.updateMassProperties();
 
+  const slots = [
+    [-0.17, -0.145],
+    [ 0.17,  0.145],
+    [-0.17,  0.145],
+    [ 0.17, -0.145],
+    [ 0.00,  0.00]
+  ];
+
+  const index = Math.min(target.count, 4);
+  const [dx, dz] = slots[index];
+
   body.position.set(
-    target.position.x,
+    target.position.x + dx,
     target.interior.rimY + 0.35,
-    target.position.z
+    target.position.z + dz
   );
 
   body.quaternion.set(0, 0, 0, 1);
@@ -1136,6 +1157,3 @@ integrateClassroom({
     error
   );
 });
-
-
-

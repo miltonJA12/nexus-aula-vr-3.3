@@ -1,4 +1,3 @@
-
 import * as THREE from "three";
 import * as CANNON from "cannon-es";
 
@@ -132,6 +131,7 @@ export function createHandInteraction({
     // Selección cercana a los dedos.
     for (const piece of pieces) {
       if (
+        piece._syncPending || piece._needsRecovery ||
         piece.state === "clasificado" ||
         piece.state === "sujeto" ||
         isAlreadyHeld(piece)
@@ -177,8 +177,8 @@ export function createHandInteraction({
       );
 
       if (
-        piece &&
-        piece.state !== "clasificado" &&
+        piece && !piece._syncPending && !piece._needsRecovery &&
+        piece.state !== "clasificado" && piece.state !== "sujeto" &&
         !isAlreadyHeld(piece)
       ) {
         return piece;
